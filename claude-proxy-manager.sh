@@ -71,7 +71,7 @@ add_provider() {
     fi
     
     # 检查是否已存在
-    if jq -e ".[] | select(.name == \"$name\")" "$PROVIDERS_FILE" > /dev/null 2>&1; then
+    if jq -e --arg name "$name" '.[] | select(.name == $name)' "$PROVIDERS_FILE" > /dev/null 2>&1; then
         echo -e "${YELLOW}警告: 代理商 '$name' 已存在，使用 update 命令来更新${NC}"
         return 1
     fi
@@ -80,7 +80,11 @@ add_provider() {
     local new_provider=$(jq -n --arg name "$name" --arg token "$token" --arg url "$base_url" \
         '{name: $name, token: $token, base_url: $url}')
     
-    jq ". += [$new_provider]" "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp" && \
+    if ! jq --argjson provider "$new_provider" '. += [$provider]' "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp"; then
+        rm -f "${PROVIDERS_FILE}.tmp"
+        echo -e "${RED}错误: 添加代理商 '$name' 失败${NC}"
+        return 1
+    fi
     mv "${PROVIDERS_FILE}.tmp" "$PROVIDERS_FILE"
     
     echo -e "${GREEN}代理商 '$name' 已添加${NC}"
@@ -96,13 +100,17 @@ remove_provider() {
     fi
     
     # 检查是否存在
-    if ! jq -e ".[] | select(.name == \"$name\")" "$PROVIDERS_FILE" > /dev/null 2>&1; then
+    if ! jq -e --arg name "$name" '.[] | select(.name == $name)' "$PROVIDERS_FILE" > /dev/null 2>&1; then
         echo -e "${RED}错误: 代理商 '$name' 不存在${NC}"
         return 1
     fi
     
     # 删除代理商
-    jq "map(select(.name != \"$name\"))" "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp" && \
+    if ! jq --arg name "$name" 'map(select(.name != $name))' "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp"; then
+        rm -f "${PROVIDERS_FILE}.tmp"
+        echo -e "${RED}错误: 删除代理商 '$name' 失败${NC}"
+        return 1
+    fi
     mv "${PROVIDERS_FILE}.tmp" "$PROVIDERS_FILE"
     
     # 如果删除的是当前使用的代理商，清除当前设置
@@ -152,14 +160,19 @@ update_provider() {
     fi
     
     # 检查是否存在
-    if ! jq -e ".[] | select(.name == \"$name\")" "$PROVIDERS_FILE" > /dev/null 2>&1; then
+    if ! jq -e --arg name "$name" '.[] | select(.name == $name)' "$PROVIDERS_FILE" > /dev/null 2>&1; then
         echo -e "${RED}错误: 代理商 '$name' 不存在${NC}"
         return 1
     fi
     
     # 更新代理商
-    jq "map(if .name == \"$name\" then .token = \"$token\" | .base_url = \"$base_url\" else . end)" \
-        "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp" && \
+    if ! jq --arg name "$name" --arg token "$token" --arg url "$base_url" \
+        'map(if .name == $name then .token = $token | .base_url = $url else . end)' \
+        "$PROVIDERS_FILE" > "${PROVIDERS_FILE}.tmp"; then
+        rm -f "${PROVIDERS_FILE}.tmp"
+        echo -e "${RED}错误: 更新代理商 '$name' 失败${NC}"
+        return 1
+    fi
     mv "${PROVIDERS_FILE}.tmp" "$PROVIDERS_FILE"
     
     echo -e "${GREEN}代理商 '$name' 已更新${NC}"
@@ -180,7 +193,7 @@ switch_provider() {
     fi
     
     # 获取代理商信息
-    local provider_info=$(jq -r ".[] | select(.name == \"$name\")" "$PROVIDERS_FILE")
+    local provider_info=$(jq -c --arg name "$name" 'first(.[] | select(.name == $name))' "$PROVIDERS_FILE")
     
     if [ -z "$provider_info" ]; then
         echo -e "${RED}错误: 代理商 '$name' 不存在${NC}"
@@ -209,7 +222,7 @@ show_current() {
     fi
     
     local current_name=$(cat "$CURRENT_FILE")
-    local provider_info=$(jq -r ".[] | select(.name == \"$current_name\")" "$PROVIDERS_FILE")
+    local provider_info=$(jq -c --arg name "$current_name" 'first(.[] | select(.name == $name))' "$PROVIDERS_FILE")
     
     if [ -z "$provider_info" ]; then
         echo -e "${RED}错误: 当前代理商配置已损坏${NC}"
@@ -221,6 +234,12 @@ show_current() {
     
     echo -e "${GREEN}当前代理商: $current_name${NC}"
     echo -e "${BLUE}BASE_URL: $base_url${NC}"
+}
+
+# 用单引号包裹值，防止 shell 配置文件被 source 时执行其中的命令替换或变量展开
+shell_quote() {
+    local escaped=${1//\'/\'\\\'\'}
+    printf "'%s'" "$escaped"
 }
 
 # 更新环境变量到配置文件
@@ -239,8 +258,8 @@ update_env_vars() {
         sed -i.bak '/^export ANTHROPIC_BASE_URL=/d' "$config_file" 2>/dev/null || true
         
         # 添加新的配置
-        echo "export ANTHROPIC_AUTH_TOKEN=\"$token\"" >> "$config_file"
-        echo "export ANTHROPIC_BASE_URL=\"$base_url\"" >> "$config_file"
+        echo "export ANTHROPIC_AUTH_TOKEN=$(shell_quote "$token")" >> "$config_file"
+        echo "export ANTHROPIC_BASE_URL=$(shell_quote "$base_url")" >> "$config_file"
         
         # 删除备份文件
         rm -f "${config_file}.bak"
