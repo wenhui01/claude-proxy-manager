@@ -96,6 +96,11 @@ test_function "删除不存在的代理商（应该失败）" "$SCRIPT remove no
 test_function "添加代理商参数不足（应该失败）" "$SCRIPT add proxy3" 1
 test_function "更新代理商参数不足（应该失败）" "$SCRIPT update proxy1" 1
 
+# 测试包含特殊字符的参数（不应破坏 jq 过滤器或在 shell 配置中执行命令）
+test_function "更新包含引号的令牌" "$SCRIPT update proxy1 'sk-\"quoted' https://new-proxy1.com && jq -e '.[0].token == \"sk-\\\"quoted\"' ~/.claude-proxy-manager/providers.json"
+test_function "添加并删除包含引号的名称" "$SCRIPT add 'q\"name' sk-ant-q https://q.com && $SCRIPT remove 'q\"name'"
+test_function "URL 中的命令替换不应被执行" "rm -f /tmp/claude-proxy-pwned; $SCRIPT add evil sk-ant-e 'https://e.com/\$(touch /tmp/claude-proxy-pwned)' && $SCRIPT switch evil && bash -c 'source ~/.bashrc' && [ ! -e /tmp/claude-proxy-pwned ]"
+
 # 测试无效命令
 test_function "无效命令（应该失败）" "$SCRIPT invalid-command" 1
 
